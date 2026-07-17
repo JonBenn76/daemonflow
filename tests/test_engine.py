@@ -1,6 +1,6 @@
 import pytest
 from src.daemonflow.config import PipelineBlueprint, TaskBlueprint
-from src.daemonflow.engine import resolve_execution_order, PipelineDAGError
+from src.daemonflow.engine import resolve_execution_order, PipelineDAGError, execute_pipeline
 
 def test_resolve_valid_dag_order():
     # Setup a standard structured multi-branch pipeline layout
@@ -40,3 +40,29 @@ def test_circular_dependency_raises_dag_error():
         resolve_execution_order(blueprint)
         
     assert "Circular dependency loop detected" in str(exc_info.value)
+
+def test_execute_pipeline_success():
+    task_1 = TaskBlueprint(name="first", command="echo 'Hello'")
+    task_2 = TaskBlueprint(name="second", command="echo 'World'", depends_on=["first"])
+    blueprint = PipelineBlueprint(name="success_run", tasks=[task_1, task_2])
+    
+    result = execute_pipeline(blueprint)
+    
+    assert result.status == "SUCCESS"
+    assert len(result.task_results) == 2
+    assert result.task_results[0].stdout == "'Hello'" or result.task_results[0].stdout == "Hello"
+
+
+def test_execute_pipeline_fail_fast():
+    # task_fail deliberately returns a non-zero exit status via exit 1
+    task_fail = TaskBlueprint(name="bad_task", command="python -c 'import sys; sys.exit(1)'")
+    task_blocked = TaskBlueprint(name="blocked_task", command="echo 'Should not run'", depends_on=["bad_task"])
+    
+    blueprint = PipelineBlueprint(name="fail_run", tasks=[task_fail, task_blocked])
+    
+    result = execute_pipeline(blueprint)
+    
+    assert result.status == "FAILED"
+    assert len(result.task_results) == 1  # The blocked task should never have been executed
+    assert result.task_results[0].task_name == "bad_task"
+    assert result.task_results[0].status == "FAILED"
